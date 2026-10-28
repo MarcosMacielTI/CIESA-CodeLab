@@ -26,7 +26,7 @@ class FakeQueue implements ExecutionQueue {
     this.messages = [...messages];
   }
 
-  async enqueue(): Promise<void> {}
+  async enqueue(): Promise<void> { }
 
   async consume(): Promise<ExecutionQueueMessage | null> {
     if (this.messages.length > 0) {
@@ -45,7 +45,7 @@ class FakeQueue implements ExecutionQueue {
     this.retries.push(message.id);
   }
 
-  async disconnect(): Promise<void> {}
+  async disconnect(): Promise<void> { }
 }
 
 const message: ExecutionQueueMessage = {

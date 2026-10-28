@@ -15,7 +15,7 @@ export class ConcreteRuntimeAdapter implements ExecutionRuntimeAdapter {
   constructor(
     private readonly sandbox: ExecutionSandbox,
     private readonly runtimeRegistry: LanguageRuntimeRegistry = createLanguageRuntimeRegistry({ sandbox })
-  ) {}
+  ) { }
 
   async execute(request: ExecutionRuntimeRequest): Promise<ExecutionRuntimeResult> {
     const validatedRequest = parseExecutionRuntimeRequest(request);

@@ -60,7 +60,7 @@ export type LanguageRuntimeDependencies = {
 abstract class StubLanguageRuntime implements LanguageRuntime {
   abstract readonly language: SupportedLanguage;
 
-  protected constructor(protected readonly dependencies: LanguageRuntimeDependencies) {}
+  protected constructor(protected readonly dependencies: LanguageRuntimeDependencies) { }
 
   protected validatePreparedRequest(request: LanguageRuntimeRequest): void {
     if (request.language !== this.language) {
