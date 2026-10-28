@@ -3,7 +3,8 @@ import type {
   ExecutionJob,
   ExecutionRuntimeAdapter,
   ExecutionRuntimeRequest,
-  ExecutionRuntimeResult
+  ExecutionRuntimeResult,
+  SourceCodeProvider
 } from '@ciesa/contracts';
 import type { ExecutionQueue, ExecutionQueueMessage } from '@ciesa/shared';
 
@@ -28,7 +29,12 @@ class FakeQueue implements ExecutionQueue {
   async enqueue(): Promise<void> {}
 
   async consume(): Promise<ExecutionQueueMessage | null> {
-    return this.messages.shift() ?? null;
+    if (this.messages.length > 0) {
+      return this.messages.shift() ?? null;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return null;
   }
 
   acknowledge(message: ExecutionQueueMessage): void {
@@ -48,6 +54,16 @@ const message: ExecutionQueueMessage = {
   retryCount: 0
 };
 
+function createSourceCodeProvider(
+  getSourceCode: SourceCodeProvider['getSourceCode'] = async (attemptId) => ({
+    submissionId: job.submissionId,
+    language: job.language,
+    sourceCode: 'print(1)'
+  })
+): SourceCodeProvider {
+  return { getSourceCode };
+}
+
 function controlledResult(request: ExecutionRuntimeRequest): ExecutionRuntimeResult {
   return {
     contractVersion: '1.0',
@@ -57,10 +73,13 @@ function controlledResult(request: ExecutionRuntimeRequest): ExecutionRuntimeRes
     verdict: 'SYSTEM_ERROR',
     stdout: '',
     stderr: '',
+    compilationOutput: null,
     exitCode: null,
     executionTimeMs: null,
     memoryUsedMb: null,
-    errorCode: 'RUNTIME_NOT_IMPLEMENTED'
+    errorCode: 'RUNTIME_NOT_IMPLEMENTED',
+    timedOut: false,
+    failureReason: 'Runtime not implemented.'
   };
 }
 
@@ -82,7 +101,7 @@ describe('execution worker', () => {
       worker.requestShutdown();
       return controlledResult(request);
     });
-    worker = new ExecutionWorker({ queue, runtimeAdapter, logger });
+    worker = new ExecutionWorker({ queue, runtimeAdapter, sourceCodeProvider: createSourceCodeProvider(), logger });
 
     await worker.run();
 
@@ -91,6 +110,7 @@ describe('execution worker', () => {
       submissionId: job.submissionId,
       attemptId: job.attemptId,
       language: job.language,
+      sourceCode: 'print(1)',
       limits: {
         timeoutMs: 10_000,
         memoryMb: 128,
@@ -99,9 +119,28 @@ describe('execution worker', () => {
         user: '65532:65532'
       }
     });
-    expect(requests[0]).not.toHaveProperty('sourceCode');
     expect(queue.acknowledgements).toEqual([message.id]);
     expect(queue.retries).toHaveLength(0);
+  });
+
+  it('requests source code by attempt id before calling the runtime', async () => {
+    const queue = new FakeQueue([message]);
+    const attemptIds: string[] = [];
+    let worker!: ExecutionWorker;
+    const sourceCodeProvider = createSourceCodeProvider(async (attemptId) => {
+      attemptIds.push(attemptId);
+      return { submissionId: job.submissionId, language: job.language, sourceCode: 'print(1)' };
+    });
+    const runtimeAdapter = createRuntimeAdapter(async (request) => {
+      worker.requestShutdown();
+      return controlledResult(request);
+    });
+    worker = new ExecutionWorker({ queue, runtimeAdapter, sourceCodeProvider, logger });
+
+    await worker.run();
+
+    expect(attemptIds).toEqual([job.attemptId]);
+    expect(queue.acknowledgements).toEqual([message.id]);
   });
 
   it('processes jobs serially and calls the adapter once per job', async () => {
@@ -121,7 +160,7 @@ describe('execution worker', () => {
       if (calls.length === 2) worker.requestShutdown();
       return controlledResult(request);
     });
-    worker = new ExecutionWorker({ queue, runtimeAdapter, logger });
+    worker = new ExecutionWorker({ queue, runtimeAdapter, sourceCodeProvider: createSourceCodeProvider(), logger });
 
     await worker.run();
 
@@ -137,7 +176,7 @@ describe('execution worker', () => {
       worker.requestShutdown();
       return controlledResult(request);
     });
-    worker = new ExecutionWorker({ queue, runtimeAdapter, logger });
+    worker = new ExecutionWorker({ queue, runtimeAdapter, sourceCodeProvider: createSourceCodeProvider(), logger });
 
     await worker.run();
 
@@ -152,7 +191,7 @@ describe('execution worker', () => {
       worker.requestShutdown();
       throw new Error('adapter failure');
     });
-    worker = new ExecutionWorker({ queue, runtimeAdapter, logger });
+    worker = new ExecutionWorker({ queue, runtimeAdapter, sourceCodeProvider: createSourceCodeProvider(), logger });
 
     await worker.run();
 
@@ -162,17 +201,24 @@ describe('execution worker', () => {
 
   it('supports JAVA and PYTHON through the existing contract enum', async () => {
     const languages: string[] = [];
+    const javaAttemptId = 'attempt-java';
+    const pythonAttemptId = 'attempt-python';
     const queue = new FakeQueue([
-      { ...message, job: { ...job, language: 'JAVA' }, id: 'java:attempt' },
-      { ...message, id: 'python:attempt' }
+      { ...message, job: { ...job, attemptId: javaAttemptId, language: 'JAVA' }, id: 'java:attempt' },
+      { ...message, job: { ...job, attemptId: pythonAttemptId }, id: 'python:attempt' }
     ]);
+    const sourceCodeProvider = createSourceCodeProvider(async (attemptId) => ({
+      submissionId: job.submissionId,
+      language: attemptId === javaAttemptId ? 'JAVA' : 'PYTHON',
+      sourceCode: 'print(1)'
+    }));
     let worker!: ExecutionWorker;
     const runtimeAdapter = createRuntimeAdapter(async (request) => {
       languages.push(request.language);
       if (languages.length === 2) worker.requestShutdown();
       return controlledResult(request);
     });
-    worker = new ExecutionWorker({ queue, runtimeAdapter, logger });
+    worker = new ExecutionWorker({ queue, runtimeAdapter, sourceCodeProvider, logger });
 
     await worker.run();
 
@@ -188,7 +234,7 @@ describe('execution worker', () => {
       retry: async () => undefined,
       disconnect: async () => undefined
     };
-    const worker = new ExecutionWorker({ queue, runtimeAdapter: createRuntimeAdapter() });
+    const worker = new ExecutionWorker({ queue, runtimeAdapter: createRuntimeAdapter(), sourceCodeProvider: createSourceCodeProvider() });
 
     await expect(worker.run()).rejects.toThrow('redis unavailable');
   });

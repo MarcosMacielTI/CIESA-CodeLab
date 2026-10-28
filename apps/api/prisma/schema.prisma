@@ -39,6 +39,46 @@ enum SubmissionLanguage {
   PYTHON
 }
 
+enum AttemptStatus {
+  CREATED
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  TIMEOUT
+  CANCELLED
+}
+
+enum AttemptErrorCategory {
+  NONE
+  SOURCE_RETRIEVAL
+  REDIS
+  DOCKER
+  SANDBOX
+  RUNTIME
+  WORKER
+  PERSISTENCE
+  UNKNOWN
+}
+
+enum ExecutionVerdict {
+  ACCEPTED
+  WRONG_ANSWER
+  COMPILE_ERROR
+  RUNTIME_ERROR
+  TIME_LIMIT
+  MEMORY_LIMIT
+  OUTPUT_LIMIT
+  SYSTEM_ERROR
+}
+
+enum ExecutionDispatchStatus {
+  PENDING
+  PUBLISHING
+  PUBLISHED
+  FAILED
+}
+
 model HealthCheck {
   id        String   @id @default(cuid())
   createdAt DateTime @default(now())
@@ -102,10 +142,59 @@ model Submission {
 
   exercise Exercise @relation(fields: [exerciseId], references: [id], onDelete: Cascade)
   student  User     @relation(fields: [studentId], references: [id], onDelete: Restrict)
+  attempts Attempt[]
 
   @@index([exerciseId])
   @@index([studentId])
   @@index([exerciseId, studentId])
+  @@index([createdAt])
+}
+
+model Attempt {
+  id               String               @id @default(cuid())
+  submissionId     String
+  attemptNumber    Int
+  status           AttemptStatus        @default(CREATED)
+  retryCount       Int                  @default(0)
+  errorCategory    AttemptErrorCategory?
+  verdict          ExecutionVerdict?
+  stdout           String?
+  stderr           String?
+  compilationOutput String?
+  exitCode         Int?
+  executionTimeMs  Int?
+  memoryUsedBytes  BigInt?
+  errorCode        String?
+  failureReason    String?
+  createdAt        DateTime             @default(now())
+  startedAt        DateTime?
+  finishedAt       DateTime?
+  updatedAt        DateTime             @updatedAt
+
+  submission Submission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+  dispatch   ExecutionDispatch?
+
+  @@unique([submissionId, attemptNumber])
+  @@index([submissionId])
+  @@index([status])
+  @@index([createdAt])
+  @@index([submissionId, status])
+}
+
+model ExecutionDispatch {
+  id          String                 @id @default(cuid())
+  attemptId   String                 @unique
+  status      ExecutionDispatchStatus @default(PENDING)
+  retryCount  Int                    @default(0)
+  lastError   String?
+  publishingAt DateTime?
+  publishedAt DateTime?
+  createdAt   DateTime               @default(now())
+  updatedAt   DateTime               @updatedAt
+
+  attempt Attempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+
+  @@index([status])
   @@index([createdAt])
 }
 

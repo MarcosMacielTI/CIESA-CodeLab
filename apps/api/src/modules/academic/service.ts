@@ -187,7 +187,7 @@ export async function listCoursesForUser(user: { id: string; role: 'ADMIN' | 'TE
   }
 
   const enrollments = await prisma.enrollment.findMany({
-    where: { studentId: user.id },
+    where: { studentId: user.id, status: 'ACTIVE' },
     select: { classId: true }
   });
 
@@ -235,7 +235,7 @@ export async function getCourseForUser(courseId: string, user: { id: string; rol
   }
 
   const hasEnrollment = await prisma.enrollment.findFirst({
-    where: { studentId: user.id, class: { courseId: course.id } },
+    where: { studentId: user.id, status: 'ACTIVE', class: { courseId: course.id } },
     select: { id: true }
   });
 

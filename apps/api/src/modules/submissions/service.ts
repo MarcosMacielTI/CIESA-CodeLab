@@ -4,6 +4,8 @@ import type { SubmissionCreateInput } from './schemas.js';
 
 type SubmissionUser = { id: string; role: 'ADMIN' | 'TEACHER' | 'STUDENT' };
 
+type AttemptUser = { id: string; role: 'ADMIN' | 'TEACHER' | 'STUDENT' };
+
 export class SubmissionExerciseNotFoundError extends Error {
   constructor() {
     super('Exercise not found');
@@ -29,6 +31,20 @@ export class SubmissionStudentAccessError extends Error {
   constructor() {
     super('Student submission access denied');
     this.name = 'SubmissionStudentAccessError';
+  }
+}
+
+export class AttemptSubmissionNotFoundError extends Error {
+  constructor() {
+    super('Submission not found');
+    this.name = 'AttemptSubmissionNotFoundError';
+  }
+}
+
+export class AttemptAccessDeniedError extends Error {
+  constructor() {
+    super('Attempt access denied');
+    this.name = 'AttemptAccessDeniedError';
   }
 }
 
@@ -107,6 +123,91 @@ export async function createSubmission(exerciseId: string, input: SubmissionCrea
   });
 
   return toSubmission(submission);
+}
+
+export async function createAttemptForSubmission(submissionId: string, user: AttemptUser) {
+  if (user.role !== 'STUDENT') throw new AttemptAccessDeniedError();
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await prisma.$transaction(async (transaction) => {
+        const submission = await transaction.submission.findUnique({
+          where: { id: submissionId },
+          select: {
+            id: true,
+            studentId: true,
+            exercise: { select: { courseId: true } }
+          }
+        });
+
+        if (!submission) throw new AttemptSubmissionNotFoundError();
+        if (submission.studentId !== user.id) throw new AttemptAccessDeniedError();
+
+        const enrollment = await transaction.enrollment.findFirst({
+          where: {
+            studentId: user.id,
+            status: 'ACTIVE',
+            class: { courseId: submission.exercise.courseId }
+          },
+          select: { id: true }
+        });
+
+        if (!enrollment) throw new AttemptAccessDeniedError();
+
+        const latestAttempt = await transaction.attempt.findFirst({
+          where: { submissionId },
+          orderBy: { attemptNumber: 'desc' },
+          select: { attemptNumber: true }
+        });
+        const attemptNumber = (latestAttempt?.attemptNumber ?? 0) + 1;
+
+        return transaction.attempt.create({
+          data: {
+            submissionId,
+            attemptNumber,
+            dispatch: { create: {} }
+          },
+          select: {
+            id: true,
+            submissionId: true,
+            attemptNumber: true,
+            status: true,
+            retryCount: true,
+            errorCategory: true,
+            verdict: true,
+            stdout: true,
+            stderr: true,
+            compilationOutput: true,
+            exitCode: true,
+            executionTimeMs: true,
+            memoryUsedBytes: true,
+            errorCode: true,
+            failureReason: true,
+            createdAt: true,
+            startedAt: true,
+            finishedAt: true,
+            updatedAt: true
+          }
+        });
+      }, { isolationLevel: 'Serializable' });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && (error.code === 'P2002' || error.code === 'P2034')) {
+        if (attempt < 2) continue;
+        throw new AttemptConflictError();
+      }
+
+      throw error;
+    }
+  }
+
+  throw new AttemptConflictError();
+}
+
+export class AttemptConflictError extends Error {
+  constructor() {
+    super('Attempt could not be created because of a concurrent request');
+    this.name = 'AttemptConflictError';
+  }
 }
 
 export async function listSubmissions(exerciseId: string, user: SubmissionUser) {

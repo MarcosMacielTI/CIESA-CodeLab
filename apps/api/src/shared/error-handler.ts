@@ -21,6 +21,9 @@ import {
     ExerciseNotFoundError
 } from '../modules/exercises/service.js';
 import {
+    AttemptAccessDeniedError,
+    AttemptConflictError,
+    AttemptSubmissionNotFoundError,
     SubmissionExerciseNotFoundError,
     SubmissionAccessDeniedError,
     SubmissionNotFoundError,
@@ -147,6 +150,27 @@ export const errorHandler: ErrorRequestHandler = (error, _req, res, next) => {
                 code: 'FORBIDDEN',
                 message: 'Você não tem permissão para acessar este recurso.'
             }
+        });
+        return;
+    }
+
+    if (error instanceof AttemptSubmissionNotFoundError) {
+        res.status(404).json({
+            error: { code: 'NOT_FOUND', message: 'Submission não encontrada.' }
+        });
+        return;
+    }
+
+    if (error instanceof AttemptAccessDeniedError) {
+        res.status(403).json({
+            error: { code: 'FORBIDDEN', message: 'Você não tem permissão para criar uma tentativa.' }
+        });
+        return;
+    }
+
+    if (error instanceof AttemptConflictError) {
+        res.status(409).json({
+            error: { code: 'CONFLICT', message: 'Não foi possível criar a tentativa.' }
         });
         return;
     }

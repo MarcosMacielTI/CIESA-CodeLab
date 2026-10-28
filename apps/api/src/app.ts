@@ -6,6 +6,7 @@ import { authRouter } from './modules/auth/routes.js';
 import { exercisesRouter } from './modules/exercises/routes.js';
 import { submissionsRouter } from './modules/submissions/routes.js';
 import { usersRouter } from './modules/users/routes.js';
+import { sourceCodeRouter } from './modules/execution/source-code-route.js';
 import { errorHandler } from './shared/error-handler.js';
 
 const app = express();
@@ -18,6 +19,7 @@ app.use('/users', usersRouter);
 app.use('/', academicRouter);
 app.use('/', exercisesRouter);
 app.use('/', submissionsRouter);
+app.use(sourceCodeRouter);
 
 app.get('/health', (_req, res) => {
   res.json({

@@ -282,4 +282,96 @@ describe('academic phase 4 API', () => {
     expect(missingCourse.status).toBe(404);
     expect(unauthenticated.status).toBe(401);
   });
+
+  it('removes inactive student enrollments from course and class access', async () => {
+    const course = await prisma.course.findUnique({ where: { code: 'ACADEMIC-CC-1' } });
+    const student = await prisma.user.findUnique({ where: { email: emails.student } });
+    const classRecord = await prisma.class.findFirst({ where: { courseId: course?.id } });
+
+    if (!course || !student || !classRecord) {
+      throw new Error('Academic authorization fixtures are missing');
+    }
+
+    const activeCourses = await request(app)
+      .get('/courses')
+      .set('Authorization', `Bearer ${tokens.student}`);
+    const activeCourse = await request(app)
+      .get(`/courses/${course.id}`)
+      .set('Authorization', `Bearer ${tokens.student}`);
+    const activeClasses = await request(app)
+      .get('/classes')
+      .set('Authorization', `Bearer ${tokens.student}`);
+
+    expect(activeCourses.status).toBe(200);
+    expect(activeCourses.body.some((item: { id: string }) => item.id === course.id)).toBe(true);
+    expect(activeCourse.status).toBe(200);
+    expect(activeClasses.status).toBe(200);
+    expect(activeClasses.body.some((item: { id: string }) => item.id === classRecord.id)).toBe(true);
+
+    await prisma.enrollment.updateMany({
+      where: { classId: classRecord.id, studentId: student.id },
+      data: { status: 'INACTIVE' }
+    });
+
+    const inactiveCourses = await request(app)
+      .get('/courses')
+      .set('Authorization', `Bearer ${tokens.student}`);
+    const inactiveCourse = await request(app)
+      .get(`/courses/${course.id}`)
+      .set('Authorization', `Bearer ${tokens.student}`);
+    const inactiveClasses = await request(app)
+      .get('/classes')
+      .set('Authorization', `Bearer ${tokens.student}`);
+
+    expect(inactiveCourses.status).toBe(200);
+    expect(inactiveCourses.body.some((item: { id: string }) => item.id === course.id)).toBe(false);
+    expect(inactiveCourse.status).toBe(403);
+    expect(inactiveClasses.status).toBe(200);
+    expect(inactiveClasses.body.some((item: { id: string }) => item.id === classRecord.id)).toBe(false);
+  });
+
+  it('keeps teacher access limited to owned classes and admin access global', async () => {
+    const course = await prisma.course.findUnique({ where: { code: 'ACADEMIC-CC-1' } });
+    const otherCourse = await prisma.course.create({
+      data: { name: 'Academic Authorization Other', code: `ACADEMIC-AUTH-${randomUUID()}` }
+    });
+    const teacher = await prisma.user.findUnique({ where: { email: emails.teacher } });
+
+    if (!course || !teacher) {
+      throw new Error('Academic authorization fixtures are missing');
+    }
+
+    const otherClass = await prisma.class.create({
+      data: {
+        name: 'Other Teacher Class',
+        code: `ACADEMIC-AUTH-CLASS-${randomUUID()}`,
+        semester: '2026.2',
+        courseId: otherCourse.id,
+        teacherId: teacher.id
+      }
+    });
+
+    const teacherCourses = await request(app)
+      .get('/courses')
+      .set('Authorization', `Bearer ${tokens.teacher}`);
+    const teacherClasses = await request(app)
+      .get('/classes')
+      .set('Authorization', `Bearer ${tokens.teacher}`);
+    const adminCourses = await request(app)
+      .get('/courses')
+      .set('Authorization', `Bearer ${tokens.admin}`);
+    const adminClasses = await request(app)
+      .get('/classes')
+      .set('Authorization', `Bearer ${tokens.admin}`);
+
+    expect(teacherCourses.status).toBe(200);
+    expect(teacherCourses.body.some((item: { id: string }) => item.id === course.id)).toBe(true);
+    expect(teacherCourses.body.some((item: { id: string }) => item.id === otherCourse.id)).toBe(true);
+    expect(teacherClasses.status).toBe(200);
+    expect(teacherClasses.body.some((item: { id: string }) => item.id === otherClass.id)).toBe(true);
+    expect(adminCourses.status).toBe(200);
+    expect(adminCourses.body.some((item: { id: string }) => item.id === otherCourse.id)).toBe(true);
+    expect(adminClasses.status).toBe(200);
+    expect(adminClasses.body.some((item: { id: string }) => item.id === otherClass.id)).toBe(true);
+  });
 });

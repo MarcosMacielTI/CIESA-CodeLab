@@ -16,7 +16,7 @@ class MemoryRedis implements RedisClient {
   readonly status = 'ready';
   private readonly values: string[] = [];
 
-  async connect(): Promise<void> {}
+  async connect(): Promise<void> { }
 
   async rpush(_key: string, value: string): Promise<number> {
     this.values.push(value);

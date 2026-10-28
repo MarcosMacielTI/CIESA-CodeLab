@@ -156,8 +156,14 @@ describe('exercises API', () => {
   });
 
   it('lists only exercises accessible through the course relationship', async () => {
+    const otherExercise = await prisma.exercise.create({
+      data: { courseId: otherCourseId, title: 'Other Course Exercise', statement: 'Do not expose this', difficulty: 'EASY' }
+    });
     const studentList = await request(app)
       .get(`/courses/${courseId}/exercises`)
+      .set('Authorization', `Bearer ${tokens.student}`);
+    const otherCourseExercise = await request(app)
+      .get(`/exercises/${otherExercise.id}`)
       .set('Authorization', `Bearer ${tokens.student}`);
     const outsiderList = await request(app)
       .get(`/courses/${courseId}/exercises`)
@@ -165,6 +171,7 @@ describe('exercises API', () => {
 
     expect(studentList.status).toBe(200);
     expect(studentList.body.length).toBeGreaterThanOrEqual(1);
+    expect(otherCourseExercise.status).toBe(403);
     expect(outsiderList.status).toBe(403);
   });
 
@@ -197,5 +204,33 @@ describe('exercises API', () => {
 
     expect(missingResponse.status).toBe(404);
     expect(deleteResponse.status).toBe(204);
+  });
+
+  it('denies an inactive student access to course exercises', async () => {
+    const student = await prisma.user.findUnique({ where: { email: emails.student } });
+    const teachingClass = await prisma.class.findFirst({ where: { courseId } });
+
+    if (!student || !teachingClass) {
+      throw new Error('Exercise authorization fixtures are missing');
+    }
+
+    const exercise = await prisma.exercise.create({
+      data: { courseId, title: 'Inactive Enrollment Exercise', statement: 'Access must be denied', difficulty: 'EASY' }
+    });
+
+    await prisma.enrollment.updateMany({
+      where: { classId: teachingClass.id, studentId: student.id },
+      data: { status: 'INACTIVE' }
+    });
+
+    const getResponse = await request(app)
+      .get(`/exercises/${exercise.id}`)
+      .set('Authorization', `Bearer ${tokens.student}`);
+    const listResponse = await request(app)
+      .get(`/courses/${courseId}/exercises`)
+      .set('Authorization', `Bearer ${tokens.student}`);
+
+    expect(getResponse.status).toBe(403);
+    expect(listResponse.status).toBe(403);
   });
 });

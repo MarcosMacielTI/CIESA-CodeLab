@@ -5,6 +5,8 @@ import { z } from 'zod';
 
 export * from './sandbox.js';
 export * from './runtime-adapter.js';
+export * from './language-runtime.js';
+export * from './result-mapper.js';
 
 export const projectInfo = {
   name: 'CIESA CodeLab',

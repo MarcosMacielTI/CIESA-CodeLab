@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { fileURLToPath } from 'node:url';
 import { appConfig } from '@ciesa/config';
-import type { ExecutionRuntimeAdapter } from '@ciesa/contracts';
+import type { ExecutionRuntimeAdapter, SourceCodeProvider } from '@ciesa/contracts';
 import {
   ConcreteRuntimeAdapter,
   DockerSandbox,
@@ -10,6 +10,7 @@ import {
   type ExecutionQueue,
   type ExecutionQueueMessage
 } from '@ciesa/shared';
+import { HttpSourceCodeProvider } from './source-code-provider.js';
 
 type WorkerLogger = {
   info(message: string, metadata?: unknown): void;
@@ -19,6 +20,7 @@ type WorkerLogger = {
 export type ExecutionWorkerOptions = {
   queue: ExecutionQueue;
   runtimeAdapter: ExecutionRuntimeAdapter;
+  sourceCodeProvider: SourceCodeProvider;
   logger?: WorkerLogger;
   pollTimeoutSeconds?: number;
 };
@@ -27,12 +29,14 @@ export class ExecutionWorker {
   private acceptingJobs = true;
   private readonly queue: ExecutionQueue;
   private readonly runtimeAdapter: ExecutionRuntimeAdapter;
+  private readonly sourceCodeProvider: SourceCodeProvider;
   private readonly logger: WorkerLogger;
   private readonly pollTimeoutSeconds: number;
 
   constructor(options: ExecutionWorkerOptions) {
     this.queue = options.queue;
     this.runtimeAdapter = options.runtimeAdapter;
+    this.sourceCodeProvider = options.sourceCodeProvider;
     this.logger = options.logger ?? console;
     this.pollTimeoutSeconds = options.pollTimeoutSeconds ?? 1;
   }
@@ -58,10 +62,16 @@ export class ExecutionWorker {
     });
 
     try {
+      const sourceCode = await this.sourceCodeProvider.getSourceCode(message.job.attemptId);
+      if (sourceCode.submissionId !== message.job.submissionId || sourceCode.language !== message.job.language) {
+        throw new Error('Source code boundary response does not match execution job.');
+      }
+
       const result = await this.runtimeAdapter.execute({
         submissionId: message.job.submissionId,
         attemptId: message.job.attemptId,
         language: message.job.language,
+        sourceCode: sourceCode.sourceCode,
         limits: {
           timeoutMs: defaultSandboxLimits.totalJobTimeoutMs,
           memoryMb: defaultSandboxLimits.memoryMb,
@@ -93,7 +103,15 @@ export class ExecutionWorker {
 export async function startWorker(): Promise<void> {
   const queue = new RedisExecutionQueue({ redisUrl: appConfig.redisUrl });
   const runtimeAdapter = new ConcreteRuntimeAdapter(new DockerSandbox());
-  const worker = new ExecutionWorker({ queue, runtimeAdapter });
+  if (!appConfig.executorServiceToken) {
+    throw new Error('EXECUTOR_SERVICE_TOKEN is required to start the execution worker');
+  }
+  const sourceCodeProvider = new HttpSourceCodeProvider({
+    apiUrl: appConfig.executorApiUrl,
+    serviceToken: appConfig.executorServiceToken,
+    timeoutMs: appConfig.sourceCodeBoundaryTimeoutMs
+  });
+  const worker = new ExecutionWorker({ queue, runtimeAdapter, sourceCodeProvider });
 
   const shutdown = () => worker.requestShutdown();
   process.once('SIGINT', shutdown);

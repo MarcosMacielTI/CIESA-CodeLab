@@ -6,8 +6,10 @@ import type {
   ExecutionVerdict
 } from './index.js';
 import {
+  isExecutionResult,
   isExecutionRuntimeRequest,
   isExecutionRuntimeResult,
+  parseExecutionResult,
   parseExecutionRuntimeRequest,
   parseExecutionRuntimeResult,
   type ExecutionRuntimeAdapter,
@@ -67,11 +69,74 @@ describe('execution contracts', () => {
       compilationOutput: '',
       executionTimeMs: 10,
       memoryUsedBytes: 1024,
+      errorCode: null,
       failureReason: null
     };
 
     expect(result.status).toBe('COMPLETED');
     expect(result.verdict).toBe('ACCEPTED');
+    expect(result.memoryUsedBytes).toBe(1024);
+  });
+
+  it('accepts compilation errors, timeouts and infrastructure failures', () => {
+    const base = {
+      contractVersion: '1.0' as const,
+      submissionId: 'submission-1',
+      attemptId: 'attempt-1',
+      stdout: '',
+      stderr: '',
+      compilationOutput: null,
+      exitCode: null,
+      executionTimeMs: null,
+      memoryUsedBytes: null
+    };
+
+    expect(isExecutionResult({
+      ...base,
+      status: 'FAILED',
+      verdict: 'COMPILE_ERROR',
+      stderr: 'compile failed',
+      compilationOutput: 'javac output',
+      errorCode: 'COMPILATION_FAILED',
+      failureReason: 'Compilation failed'
+    })).toBe(true);
+
+    expect(isExecutionResult({
+      ...base,
+      status: 'TIMEOUT',
+      verdict: 'TIME_LIMIT',
+      errorCode: 'TIMEOUT',
+      failureReason: 'Execution timed out'
+    })).toBe(true);
+
+    expect(isExecutionResult({
+      ...base,
+      status: 'FAILED',
+      verdict: 'SYSTEM_ERROR',
+      errorCode: 'INFRASTRUCTURE_ERROR',
+      failureReason: 'Sandbox unavailable'
+    })).toBe(true);
+  });
+
+  it('rejects runtime-only statuses from the terminal result contract', () => {
+    const result = {
+      contractVersion: '1.0',
+      submissionId: 'submission-1',
+      attemptId: 'attempt-1',
+      status: 'RUNNING',
+      verdict: null,
+      stdout: '',
+      stderr: '',
+      compilationOutput: null,
+      exitCode: null,
+      executionTimeMs: null,
+      memoryUsedBytes: null,
+      errorCode: null,
+      failureReason: null
+    };
+
+    expect(isExecutionResult(result)).toBe(false);
+    expect(() => parseExecutionResult(result)).toThrow('Invalid ExecutionResult');
   });
 
   it('validates a runtime request with controlled sandbox limits', () => {

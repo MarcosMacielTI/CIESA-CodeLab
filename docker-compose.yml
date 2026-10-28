@@ -3,7 +3,7 @@ services:
     image: postgres:16-alpine
     container_name: ciesa-postgres
     restart: unless-stopped
-    environment:
+    environment: 
       POSTGRES_DB: ${POSTGRES_DB:-ciesa_codelab}
       POSTGRES_USER: ${POSTGRES_USER:-ciesa}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}

@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { authenticate } from '../auth/middleware.js';
 import { submissionCreateSchema } from './schemas.js';
-import { createSubmission, getSubmission, listSubmissions } from './service.js';
+import { createAttemptForSubmission, createSubmission, getSubmission, listSubmissions } from './service.js';
 
 export const submissionsRouter = Router();
 
@@ -31,6 +31,20 @@ submissionsRouter.post('/exercises/:exerciseId/submissions', authenticate, async
 
     const submission = await createSubmission(exerciseId, submissionCreateSchema.parse(request.body), user);
     response.status(201).json(submission);
+  } catch (error) {
+    next(error);
+  }
+});
+
+submissionsRouter.post('/submissions/:submissionId/attempts', authenticate, async (request, response, next) => {
+  try {
+    const user = getUser(request, response);
+    if (!user) return;
+    const submissionId = getParam(request, response, 'submissionId');
+    if (!submissionId) return;
+
+    const attempt = await createAttemptForSubmission(submissionId, user);
+    response.status(201).json(attempt);
   } catch (error) {
     next(error);
   }

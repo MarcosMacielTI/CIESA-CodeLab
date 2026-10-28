@@ -11,6 +11,9 @@ export const environmentSchema = z.object({
   API_PORT: positivePort.default(3001),
   WEB_PORT: positivePort.default(5173),
   EXECUTOR_PORT: positivePort.default(4001),
+  EXECUTOR_API_URL: z.string().url().default('http://localhost:3001'),
+  EXECUTOR_SERVICE_TOKEN: z.string().min(1).optional(),
+  SOURCE_CODE_BOUNDARY_TIMEOUT_MS: z.coerce.number().int().min(1).max(10_000).default(2_000),
   POSTGRES_PORT: positivePort.default(5433),
   REDIS_PORT: positivePort.default(6379),
   REDIS_URL: z.string().url().default('redis://localhost:6379')
@@ -31,6 +34,9 @@ export const appConfig = {
   apiPort: environment.API_PORT,
   webPort: environment.WEB_PORT,
   executorPort: environment.EXECUTOR_PORT,
+  executorApiUrl: environment.EXECUTOR_API_URL,
+  executorServiceToken: environment.EXECUTOR_SERVICE_TOKEN,
+  sourceCodeBoundaryTimeoutMs: environment.SOURCE_CODE_BOUNDARY_TIMEOUT_MS,
   postgresPort: environment.POSTGRES_PORT,
   redisPort: environment.REDIS_PORT,
   redisUrl: environment.REDIS_URL

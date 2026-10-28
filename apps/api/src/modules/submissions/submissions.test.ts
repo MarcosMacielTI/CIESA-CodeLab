@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { ExecutionJob, ExecutionQueue, ExecutionQueueMessage } from '@ciesa/shared';
 
 import app from '../../app.js';
 import { prisma } from '../../lib/prisma.js';
+import { publishExecutionDispatch } from '../execution/dispatcher.js';
 
 const password = 'valid-password-123';
 const emails = {
@@ -27,6 +29,44 @@ let otherSubmissionId = '';
 async function register(email: string, name: string) {
   const response = await request(app).post('/auth/register').send({ name, email, password });
   return response.body.token as string;
+}
+
+class FakeExecutionQueue implements ExecutionQueue {
+  readonly jobs: ExecutionJob[] = [];
+  failEnqueue = false;
+
+  async enqueue(job: ExecutionJob): Promise<void> {
+    if (this.failEnqueue) throw new Error('redis unavailable');
+    this.jobs.push(job);
+  }
+
+  async consume(): Promise<ExecutionQueueMessage | null> { return null; }
+  acknowledge(): void { }
+  async retry(): Promise<void> { }
+  async disconnect(): Promise<void> { }
+}
+
+class BlockingExecutionQueue extends FakeExecutionQueue {
+  readonly enqueueStarted: Promise<void>;
+  private resolveEnqueueStarted!: () => void;
+  private readonly enqueueReleased: Promise<void>;
+  private releaseEnqueue!: () => void;
+
+  constructor() {
+    super();
+    this.enqueueStarted = new Promise<void>((resolve) => { this.resolveEnqueueStarted = resolve; });
+    this.enqueueReleased = new Promise<void>((resolve) => { this.releaseEnqueue = resolve; });
+  }
+
+  override async enqueue(job: ExecutionJob): Promise<void> {
+    this.resolveEnqueueStarted();
+    await this.enqueueReleased;
+    await super.enqueue(job);
+  }
+
+  release(): void {
+    this.releaseEnqueue();
+  }
 }
 
 describe('submissions API', () => {
@@ -135,6 +175,151 @@ describe('submissions API', () => {
     expect(first.body).not.toHaveProperty('stdout');
   });
 
+  it('creates sequential attempts with CREATED defaults and no source code', async () => {
+    const firstAttempt = await request(app)
+      .post(`/submissions/${ownSubmissionId}/attempts`)
+      .set('Authorization', `Bearer ${tokens.student}`);
+    const secondAttempt = await request(app)
+      .post(`/submissions/${ownSubmissionId}/attempts`)
+      .set('Authorization', `Bearer ${tokens.student}`);
+    const attempts = await prisma.attempt.findMany({
+      where: { submissionId: ownSubmissionId },
+      orderBy: { attemptNumber: 'asc' }
+    });
+
+    expect(firstAttempt.status).toBe(201);
+    expect(secondAttempt.status).toBe(201);
+    expect(attempts.map((attempt) => attempt.attemptNumber)).toEqual([1, 2]);
+    expect(attempts.every((attempt) => attempt.status === 'CREATED')).toBe(true);
+    expect(attempts.every((attempt) => attempt.retryCount === 0)).toBe(true);
+    expect(attempts.every((attempt) => attempt.verdict === null)).toBe(true);
+    expect(attempts.every((attempt) => attempt.stdout === null && attempt.stderr === null)).toBe(true);
+    expect(attempts.every((attempt) => attempt.startedAt === null && attempt.finishedAt === null)).toBe(true);
+    expect(firstAttempt.body).not.toHaveProperty('sourceCode');
+
+    const dispatches = await prisma.executionDispatch.findMany({
+      where: { attempt: { submissionId: ownSubmissionId } },
+      select: { attemptId: true, status: true }
+    });
+    expect(dispatches).toHaveLength(2);
+    expect(dispatches.every((dispatch) => dispatch.status === 'PENDING')).toBe(true);
+  });
+
+  it('creates a third attempt and rejects unauthorized submission ownership', async () => {
+    const thirdAttempt = await request(app)
+      .post(`/submissions/${ownSubmissionId}/attempts`)
+      .set('Authorization', `Bearer ${tokens.student}`);
+    const unauthorized = await request(app)
+      .post(`/submissions/${ownSubmissionId}/attempts`)
+      .set('Authorization', `Bearer ${tokens.otherStudent}`);
+    const missing = await request(app)
+      .post('/submissions/missing-submission/attempts')
+      .set('Authorization', `Bearer ${tokens.student}`);
+
+    expect(thirdAttempt.status).toBe(201);
+    expect(thirdAttempt.body.attemptNumber).toBe(3);
+    expect(unauthorized.status).toBe(403);
+    expect(missing.status).toBe(404);
+  });
+
+  it('assigns distinct attempt numbers for concurrent requests', async () => {
+    const responses = await Promise.all([
+      request(app).post(`/submissions/${ownSubmissionId}/attempts`).set('Authorization', `Bearer ${tokens.student}`),
+      request(app).post(`/submissions/${ownSubmissionId}/attempts`).set('Authorization', `Bearer ${tokens.student}`)
+    ]);
+    const attempts = await prisma.attempt.findMany({
+      where: { submissionId: ownSubmissionId },
+      orderBy: { attemptNumber: 'asc' },
+      select: { attemptNumber: true }
+    });
+
+    expect(responses.every((response) => response.status === 201)).toBe(true);
+    expect(attempts.map((attempt) => attempt.attemptNumber)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it('publishes a pending dispatch and queues the attempt only after confirmation', async () => {
+    const dispatch = await prisma.executionDispatch.findFirstOrThrow({
+      where: { attempt: { submissionId: ownSubmissionId }, status: 'PENDING' },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, attemptId: true }
+    });
+    const queue = new FakeExecutionQueue();
+
+    const result = await publishExecutionDispatch(dispatch.id, queue);
+    const storedDispatch = await prisma.executionDispatch.findUniqueOrThrow({ where: { id: dispatch.id } });
+    const storedAttempt = await prisma.attempt.findUniqueOrThrow({ where: { id: dispatch.attemptId } });
+
+    expect(result.job).toEqual({
+      contractVersion: '1.0',
+      submissionId: ownSubmissionId,
+      attemptId: dispatch.attemptId,
+      language: 'PYTHON'
+    });
+    expect(queue.jobs).toEqual([result.job]);
+    expect(storedDispatch.status).toBe('PUBLISHED');
+    expect(storedDispatch.publishedAt).not.toBeNull();
+    expect(storedAttempt.status).toBe('QUEUED');
+    expect(result.job).not.toHaveProperty('sourceCode');
+    expect(result.job).not.toHaveProperty('commands');
+  });
+
+  it('marks the same dispatch failed on queue error and reuses it on retry', async () => {
+    const dispatch = await prisma.executionDispatch.findFirstOrThrow({
+      where: { attempt: { submissionId: ownSubmissionId }, status: 'PENDING' },
+      select: { id: true, attemptId: true }
+    });
+    const failingQueue = new FakeExecutionQueue();
+    failingQueue.failEnqueue = true;
+
+    await expect(publishExecutionDispatch(dispatch.id, failingQueue)).rejects.toThrow('redis unavailable');
+    const failed = await prisma.executionDispatch.findUniqueOrThrow({ where: { id: dispatch.id } });
+    expect(failed.status).toBe('FAILED');
+    expect(failed.retryCount).toBe(1);
+    expect(failed.publishedAt).toBeNull();
+
+    const retryQueue = new FakeExecutionQueue();
+    await publishExecutionDispatch(dispatch.id, retryQueue);
+    const published = await prisma.executionDispatch.findUniqueOrThrow({ where: { id: dispatch.id } });
+    const attempts = await prisma.attempt.findMany({ where: { submissionId: ownSubmissionId } });
+    expect(published.status).toBe('PUBLISHED');
+    expect(retryQueue.jobs).toHaveLength(1);
+    expect(attempts).toHaveLength(5);
+    expect(attempts.filter((attempt) => attempt.id === dispatch.attemptId)).toHaveLength(1);
+  });
+
+  it('allows only one concurrent dispatcher to claim a pending dispatch', async () => {
+    const dispatch = await prisma.executionDispatch.findFirstOrThrow({
+      where: { attempt: { submissionId: ownSubmissionId }, status: 'PENDING' },
+      select: { id: true }
+    });
+    const queue = new BlockingExecutionQueue();
+    const first = publishExecutionDispatch(dispatch.id, queue);
+    await queue.enqueueStarted;
+
+    await expect(publishExecutionDispatch(dispatch.id, new FakeExecutionQueue())).rejects.toThrow('already claimed');
+    queue.release();
+    await expect(first).resolves.toBeDefined();
+    expect(queue.jobs).toHaveLength(1);
+  });
+
+  it('allows only one concurrent retry to claim a failed dispatch', async () => {
+    const dispatch = await prisma.executionDispatch.findFirstOrThrow({
+      where: { attempt: { submissionId: ownSubmissionId }, status: 'PENDING' },
+      select: { id: true }
+    });
+    const failingQueue = new FakeExecutionQueue();
+    failingQueue.failEnqueue = true;
+    await expect(publishExecutionDispatch(dispatch.id, failingQueue)).rejects.toThrow('redis unavailable');
+
+    const queue = new BlockingExecutionQueue();
+    const first = publishExecutionDispatch(dispatch.id, queue);
+    await queue.enqueueStarted;
+    await expect(publishExecutionDispatch(dispatch.id, new FakeExecutionQueue())).rejects.toThrow('already claimed');
+    queue.release();
+    await expect(first).resolves.toBeDefined();
+    expect(queue.jobs).toHaveLength(1);
+  });
+
   it('returns 404 for an unknown exercise', async () => {
     const response = await request(app).post('/exercises/missing-exercise/submissions').set('Authorization', `Bearer ${tokens.student}`).send({ sourceCode: 'x', language: 'JAVA' });
     expect(response.status).toBe(404);
@@ -166,5 +351,33 @@ describe('submissions API', () => {
     expect(adminList.status).toBe(200);
     expect(teacherGet.status).toBe(200);
     expect(missing.status).toBe(404);
+  });
+
+  it('denies an inactive student access to protected submissions', async () => {
+    const classRecord = await prisma.class.findFirst({ where: { courseId } });
+
+    if (!classRecord) {
+      throw new Error('Submission authorization fixtures are missing');
+    }
+
+    await prisma.enrollment.updateMany({
+      where: { classId: classRecord.id, studentId },
+      data: { status: 'INACTIVE' }
+    });
+
+    const createResponse = await request(app)
+      .post(`/exercises/${exerciseId}/submissions`)
+      .set('Authorization', `Bearer ${tokens.student}`)
+      .send({ sourceCode: 'print(4)', language: 'PYTHON' });
+    const listResponse = await request(app)
+      .get(`/exercises/${exerciseId}/submissions`)
+      .set('Authorization', `Bearer ${tokens.student}`);
+    const getResponse = await request(app)
+      .get(`/submissions/${ownSubmissionId}`)
+      .set('Authorization', `Bearer ${tokens.student}`);
+
+    expect(createResponse.status).toBe(403);
+    expect(listResponse.status).toBe(403);
+    expect(getResponse.status).toBe(403);
   });
 });

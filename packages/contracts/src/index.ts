@@ -27,6 +27,15 @@ export type AuthResponse = {
   token: string;
 };
 
+export type {
+  GetSourceCodeRequest,
+  GetSourceCodeResponse,
+  SourceCode,
+  SourceCodeBoundaryError,
+  SourceCodeBoundaryErrorCode,
+  SourceCodeProvider
+} from './source-code.js';
+
 export type ExecutionLanguage = 'JAVA' | 'PYTHON';
 
 export type ExecutionJobStatus = 'QUEUED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'TIMEOUT' | 'CANCELLED';
@@ -60,6 +69,7 @@ export type ExecutionResult = {
   compilationOutput: string | null;
   executionTimeMs: number | null;
   memoryUsedBytes: number | null;
+  errorCode: string | null;
   failureReason: string | null;
 };
 
@@ -85,6 +95,8 @@ export type ExecutionRuntimeRequest = {
   attemptId: string;
   language: ExecutionLanguage;
   limits: ExecutionRuntimeLimits;
+  sourceCode?: string;
+  stdin?: string | null;
 };
 
 export type ExecutionRuntimeResult = {
@@ -95,11 +107,68 @@ export type ExecutionRuntimeResult = {
   verdict: ExecutionVerdict | null;
   stdout: string;
   stderr: string;
+  compilationOutput?: string | null;
   exitCode: number | null;
   executionTimeMs: number | null;
   memoryUsedMb: number | null;
   errorCode: string | null;
+  timedOut?: boolean;
+  failureReason?: string | null;
 };
+
+const executionResultStatuses: readonly ExecutionJobStatus[] = [
+  'COMPLETED',
+  'FAILED',
+  'TIMEOUT',
+  'CANCELLED'
+];
+
+export function isExecutionResult(value: unknown): value is ExecutionResult {
+  if (!isRecord(value) || !hasOnlyKeys(value, [
+    'contractVersion',
+    'submissionId',
+    'attemptId',
+    'status',
+    'verdict',
+    'stdout',
+    'stderr',
+    'compilationOutput',
+    'exitCode',
+    'executionTimeMs',
+    'memoryUsedBytes',
+    'errorCode',
+    'failureReason'
+  ])) {
+    return false;
+  }
+
+  return (
+    value.contractVersion === '1.0' &&
+    typeof value.submissionId === 'string' &&
+    value.submissionId.length > 0 &&
+    typeof value.attemptId === 'string' &&
+    value.attemptId.length > 0 &&
+    typeof value.status === 'string' &&
+    executionResultStatuses.includes(value.status as ExecutionJobStatus) &&
+    (value.verdict === null || (typeof value.verdict === 'string' && executionVerdicts.includes(value.verdict as ExecutionVerdict))) &&
+    typeof value.stdout === 'string' &&
+    typeof value.stderr === 'string' &&
+    (value.compilationOutput === null || typeof value.compilationOutput === 'string') &&
+    (value.exitCode === null || Number.isInteger(value.exitCode)) &&
+    (value.executionTimeMs === null || isNonNegativeFiniteNumber(value.executionTimeMs)) &&
+    (value.memoryUsedBytes === null || isNonNegativeFiniteNumber(value.memoryUsedBytes)) &&
+    (value.errorCode === null || (typeof value.errorCode === 'string' && value.errorCode.length > 0)) &&
+    (value.failureReason === null || typeof value.failureReason === 'string')
+  );
+}
+
+export function parseExecutionResult(value: unknown): ExecutionResult {
+  if (!isExecutionResult(value)) {
+    throw new Error('Invalid ExecutionResult');
+  }
+
+  return value;
+}
 
 export interface ExecutionRuntimeAdapter {
   execute(request: ExecutionRuntimeRequest): Promise<ExecutionRuntimeResult>;
@@ -165,7 +234,7 @@ function isExecutionRuntimeLimits(value: unknown): value is ExecutionRuntimeLimi
 }
 
 export function isExecutionRuntimeRequest(value: unknown): value is ExecutionRuntimeRequest {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['submissionId', 'attemptId', 'language', 'limits'])) {
+  if (!isRecord(value) || !hasOnlyKeys(value, ['submissionId', 'attemptId', 'language', 'limits', 'sourceCode', 'stdin'])) {
     return false;
   }
 
@@ -176,7 +245,9 @@ export function isExecutionRuntimeRequest(value: unknown): value is ExecutionRun
     value.attemptId.length > 0 &&
     typeof value.language === 'string' &&
     executionLanguages.includes(value.language as ExecutionLanguage) &&
-    isExecutionRuntimeLimits(value.limits)
+    isExecutionRuntimeLimits(value.limits) &&
+    (value.sourceCode === undefined || (typeof value.sourceCode === 'string' && value.sourceCode.length >= 0)) &&
+    (value.stdin === undefined || value.stdin === null || typeof value.stdin === 'string')
   );
 }
 
@@ -199,10 +270,13 @@ export function isExecutionRuntimeResult(value: unknown): value is ExecutionRunt
       'verdict',
       'stdout',
       'stderr',
+      'compilationOutput',
       'exitCode',
       'executionTimeMs',
       'memoryUsedMb',
-      'errorCode'
+      'errorCode',
+      'timedOut',
+      'failureReason'
     ])
   ) {
     return false;
@@ -219,10 +293,13 @@ export function isExecutionRuntimeResult(value: unknown): value is ExecutionRunt
     (value.verdict === null || (typeof value.verdict === 'string' && executionVerdicts.includes(value.verdict as ExecutionVerdict))) &&
     typeof value.stdout === 'string' &&
     typeof value.stderr === 'string' &&
+    (value.compilationOutput === null || typeof value.compilationOutput === 'string') &&
     (value.exitCode === null || Number.isInteger(value.exitCode)) &&
     (value.executionTimeMs === null || isNonNegativeFiniteNumber(value.executionTimeMs)) &&
     (value.memoryUsedMb === null || isNonNegativeFiniteNumber(value.memoryUsedMb)) &&
-    (value.errorCode === null || (typeof value.errorCode === 'string' && value.errorCode.length > 0))
+    (value.errorCode === null || (typeof value.errorCode === 'string' && value.errorCode.length > 0)) &&
+    (value.timedOut === undefined || typeof value.timedOut === 'boolean') &&
+    (value.failureReason === undefined || value.failureReason === null || typeof value.failureReason === 'string')
   );
 }
 
